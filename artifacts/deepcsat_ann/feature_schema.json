@@ -1,0 +1,60 @@
+{
+  "prediction_scenario": "Predict CSAT Score (1-5) after support interaction completes, before survey submission.",
+  "numeric_features": [
+    "response_time_min_valid",
+    "response_time_missing_or_invalid",
+    "response_time_neg_flag",
+    "response_time_zero_flag",
+    "log_response_time_valid",
+    "order_to_report_hr_valid",
+    "order_date_missing_flag",
+    "order_to_report_neg_flag",
+    "report_hour",
+    "report_dow",
+    "item_price_raw",
+    "has_item_price",
+    "log_item_price"
+  ],
+  "categorical_features": [
+    "channel_name",
+    "category",
+    "Sub-category",
+    "Product_category",
+    "Tenure Bucket",
+    "Agent Shift",
+    "Manager"
+  ],
+  "all_primary_features": [
+    "response_time_min_valid",
+    "response_time_missing_or_invalid",
+    "response_time_neg_flag",
+    "response_time_zero_flag",
+    "log_response_time_valid",
+    "order_to_report_hr_valid",
+    "order_date_missing_flag",
+    "order_to_report_neg_flag",
+    "report_hour",
+    "report_dow",
+    "item_price_raw",
+    "has_item_price",
+    "log_item_price",
+    "channel_name",
+    "category",
+    "Sub-category",
+    "Product_category",
+    "Tenure Bucket",
+    "Agent Shift",
+    "Manager"
+  ],
+  "encoded_feature_count": 110,
+  "prohibited_excluded_fields": [
+    "Customer Remarks",
+    "Survey_response_Date",
+    "survey_lag_hr",
+    "has_remarks",
+    "Unique id",
+    "Order_id",
+    "connected_handling_time",
+    "CSAT Score"
+  ]
+}
