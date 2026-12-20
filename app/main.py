@@ -1,0 +1,466 @@
+"""Streamlit web application for DeepCSAT CSAT Score prediction.
+
+Entry point for both local execution and Streamlit Community Cloud:
+    streamlit run app/main.py
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date, datetime, time
+from pathlib import Path
+
+import altair as alt
+import pandas as pd
+import streamlit as st
+
+# Ensure repository root is importable regardless of current working directory
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from app.predictor import (
+    OPTIONAL_RAW_COLUMNS,
+    REQUIRED_RAW_COLUMNS,
+    DeepCSATPredictor,
+)
+
+GITHUB_URL = "https://github.com/Ujwal-Bamb/DeepCSAT-E-Commerce-Customer-Satisfaction-Score-Prediction"
+
+RATING_DESCRIPTIONS = {
+    1: "Very Dissatisfied (severe issue or escalation risk)",
+    2: "Dissatisfied (minority class: 1.49% of dataset)",
+    3: "Neutral (minority class: 2.98% of dataset)",
+    4: "Satisfied (13.06% of dataset)",
+    5: "Very Satisfied (majority class: 69.40% of dataset)",
+}
+
+st.set_page_config(
+    page_title="DeepCSAT - E-Commerce CSAT Predictor",
+    page_icon=None,
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Subtle professional styling
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1.6rem; padding-bottom: 2.5rem; }
+    div[data-testid="stMetric"] {
+        background-color: rgba(240, 244, 248, 0.75);
+        border: 1px solid rgba(15, 23, 42, 0.08);
+        border-radius: 10px;
+        padding: 0.75rem 1rem;
+    }
+    .deepcsat-banner {
+        padding: 1.25rem 1.5rem;
+        border-radius: 12px;
+        background: linear-gradient(120deg, #0f172a 0%, #1e3a8a 100%);
+        color: #f8fafc;
+        margin-bottom: 1.25rem;
+    }
+    .deepcsat-banner h1 { margin: 0 0 0.25rem 0; font-size: 1.85rem; color: #ffffff; }
+    .deepcsat-banner p { margin: 0; color: #dbeafe; font-size: 0.98rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+@st.cache_resource(show_spinner="Loading trained DeepCSAT ANN artifacts...")
+def load_predictor() -> DeepCSATPredictor:
+    """Load and cache the CPU PyTorch ANN predictor once per session."""
+    return DeepCSATPredictor(device="cpu")
+
+
+def render_banner(subtitle: str) -> None:
+    st.markdown(
+        f"""
+        <div class="deepcsat-banner">
+            <h1>DeepCSAT: E-Commerce CSAT Prediction</h1>
+            <p>{subtitle}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def format_timestamp(d: date, t: time) -> str:
+    """Format date + time into DD/MM/YYYY HH:MM expected by build_features()."""
+    return datetime.combine(d, t).strftime("%d/%m/%Y %H:%M")
+
+
+def render_dashboard(predictor: DeepCSATPredictor) -> None:
+    render_banner("Pre-survey Customer Satisfaction (CSAT 1-5) estimation powered by a PyTorch ANN.")
+
+    cfg = predictor.config
+    m = cfg["test_metrics"]
+
+    col_left, col_right = st.columns([1.45, 1.0])
+    with col_left:
+        st.subheader("Project Overview")
+        st.write(
+            "DeepCSAT estimates a customer's likely satisfaction rating (1 to 5) **after** a support "
+            "interaction completes but **before** the customer submits a post-interaction survey. "
+            "Because post-survey feedback arrives late and only on a subset of tickets, early risk "
+            "estimation helps support operations review potentially dissatisfied queues sooner."
+        )
+        st.info(
+            "**Strict leakage prevention:** Post-survey text (`Customer Remarks`), survey timestamps "
+            "(`Survey_response_Date`, `survey_lag_hr`), derived flags (`has_remarks`), identifiers "
+            "(`Unique id`, `Order_id`), and near-empty `connected_handling_time` (99.72% missing) "
+            "are strictly excluded from the trained model and this application."
+        )
+
+    with col_right:
+        st.subheader("What is CSAT?")
+        rating_df = pd.DataFrame(
+            [{"CSAT Score": k, "Meaning & Dataset Share": v} for k, v in RATING_DESCRIPTIONS.items()]
+        )
+        st.dataframe(rating_df, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.subheader("Verified Held-Out Test Metrics (DeepCSAT ANN - Weighted)")
+    st.caption(
+        "Evaluated on the untouched 15% test split (12,887 rows) from the 70/15/15 stratified split. "
+        "Pre-survey tabular metadata alone carries modest predictive signal on rare middle ratings."
+    )
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Accuracy", f"{m['Accuracy']:.6f}")
+    c2.metric("Balanced Acc", f"{m['Balanced_Acc']:.6f}")
+    c3.metric("Macro F1", f"{m['Macro_F1']:.6f}")
+    c4.metric("Weighted F1", f"{m['Weighted_F1']:.6f}")
+    c5.metric("Hard Ordinal MAE (1-5)", f"{m['Ordinal_MAE_Hard_1_5']:.5f}")
+
+    st.warning(
+        "**Honest performance note:** Because score 5 accounts for 69.40% of tickets while scores 2 "
+        "and 3 represent only 1.49% and 2.98%, raw accuracy is strongly affected by class imbalance. "
+        "The deployed class-weighted ANN prioritizes minority-class recall and Macro F1 (0.236186) "
+        "at the cost of lower raw accuracy (0.432762) and higher hard-label ordinal MAE (1.33367). "
+        "Predictions should be treated as noisy triage estimates, not guaranteed customer ratings."
+    )
+
+    st.subheader("Model Snapshot")
+    snap_cols = st.columns(4)
+    snap_cols[0].metric("Architecture", cfg["architecture"])
+    snap_cols[1].metric("Encoded Inputs", str(cfg["in_dim"]))
+    snap_cols[2].metric("Hidden Layers", " -> ".join(str(x) for x in cfg["hidden_dims"]))
+    snap_cols[3].metric("Output Classes", f"{cfg['num_classes']} (CSAT 1-5)")
+
+
+def render_single_prediction(predictor: DeepCSATPredictor) -> None:
+    render_banner("Single Ticket Prediction - Estimate pre-survey CSAT score and class probabilities.")
+    cat_options = predictor.get_categorical_options()
+
+    with st.form("single_ticket_form"):
+        st.subheader("Interaction Timestamps & Order Details")
+        t1, t2, t3, t4 = st.columns(4)
+        with t1:
+            rep_date = st.date_input("Issue reported date", value=date(2023, 8, 15))
+            rep_time = st.time_input("Issue reported time", value=time(14, 30))
+        with t2:
+            res_date = st.date_input("Issue responded date", value=date(2023, 8, 15))
+            res_time = st.time_input("Issue responded time", value=time(14, 42))
+        with t3:
+            include_order_dt = st.checkbox("Include order date/time (optional)", value=True)
+            ord_date = st.date_input("Order date", value=date(2023, 8, 10), disabled=not include_order_dt)
+            ord_time = st.time_input("Order time", value=time(9, 0), disabled=not include_order_dt)
+        with t4:
+            include_price = st.checkbox("Include item price (optional)", value=True)
+            item_price_val = st.number_input(
+                "Item_price",
+                min_value=0.0,
+                max_value=500000.0,
+                value=1299.0,
+                step=50.0,
+                disabled=not include_price,
+            )
+
+        st.subheader("Operational Routing Metadata")
+        r1, r2, r3 = st.columns(3)
+        with r1:
+            channel_name = st.selectbox("channel_name", options=cat_options["channel_name"], index=1 if len(cat_options["channel_name"]) > 1 else 0)
+            category = st.selectbox("category", options=cat_options["category"], index=cat_options["category"].index("Returns") if "Returns" in cat_options["category"] else 0)
+            product_opts = ["(Missing / None)"] + cat_options["Product_category"]
+            prod_choice = st.selectbox("Product_category (optional)", options=product_opts, index=product_opts.index("Electronics") if "Electronics" in product_opts else 0)
+        with r2:
+            sub_category = st.selectbox("Sub-category", options=cat_options["Sub-category"], index=cat_options["Sub-category"].index("Reverse Pickup Enquiry") if "Reverse Pickup Enquiry" in cat_options["Sub-category"] else 0)
+            tenure_bucket = st.selectbox("Tenure Bucket", options=cat_options["Tenure Bucket"], index=0)
+        with r3:
+            agent_shift = st.selectbox("Agent Shift", options=cat_options["Agent Shift"], index=cat_options["Agent Shift"].index("Morning") if "Morning" in cat_options["Agent Shift"] else 0)
+            manager = st.selectbox("Manager", options=cat_options["Manager"], index=0)
+
+        submitted = st.form_submit_button("Predict CSAT Score", type="primary", use_container_width=True)
+
+    if submitted:
+        rep_dt = datetime.combine(rep_date, rep_time)
+        res_dt = datetime.combine(res_date, res_time)
+        if res_dt < rep_dt:
+            st.warning(
+                "Response timestamp is earlier than reported timestamp. Consistent with the training "
+                "pipeline, the negative duration will be treated as invalid (NaN) and flagged rather "
+                "than silently clipped."
+            )
+
+        record = {
+            "Issue_reported at": format_timestamp(rep_date, rep_time),
+            "issue_responded": format_timestamp(res_date, res_time),
+            "order_date_time": format_timestamp(ord_date, ord_time) if include_order_dt else None,
+            "Item_price": float(item_price_val) if include_price else None,
+            "channel_name": channel_name,
+            "category": category,
+            "Sub-category": sub_category,
+            "Product_category": None if prod_choice == "(Missing / None)" else prod_choice,
+            "Tenure Bucket": tenure_bucket,
+            "Agent Shift": agent_shift,
+            "Manager": manager,
+        }
+
+        try:
+            result = predictor.predict_single(record)
+        except Exception as exc:
+            st.error(f"Prediction failed: {exc}")
+            return
+
+        st.divider()
+        st.subheader("Prediction Result")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Predicted CSAT Score", f"{result['predicted_csat']} / 5")
+        m2.metric("Expected Rating (Weighted Avg)", f"{result['expected_rating']:.2f} / 5")
+        m3.metric("Top Class Probability", f"{result['max_confidence'] * 100:.1f}%")
+
+        prob_df = pd.DataFrame(
+            {
+                "CSAT Rating": [f"Score {k}" for k in range(1, 6)],
+                "RatingNum": list(range(1, 6)),
+                "Probability": [result["probabilities"][k] for k in range(1, 6)],
+                "Selected": [k == result["predicted_csat"] for k in range(1, 6)],
+            }
+        )
+        chart = (
+            alt.Chart(prob_df)
+            .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+            .encode(
+                x=alt.X("CSAT Rating:N", sort=list(prob_df["CSAT Rating"]), title="CSAT Rating"),
+                y=alt.Y("Probability:Q", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),
+                color=alt.condition(
+                    alt.datum.Selected,
+                    alt.value("#1e3a8a"),
+                    alt.value("#94a3b8"),
+                ),
+                tooltip=["CSAT Rating", alt.Tooltip("Probability:Q", format=".4f")],
+            )
+            .properties(height=280)
+        )
+        st.altair_chart(chart, use_container_width=True)
+
+        st.dataframe(
+            prob_df[["CSAT Rating", "Probability"]].assign(
+                Percentage=lambda d: (d["Probability"] * 100).round(2).astype(str) + "%"
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.caption(
+            "Disclaimer: Predictions are statistical estimates produced from pre-survey operational "
+            "metadata and are not guaranteed customer feedback."
+        )
+
+
+def render_batch_prediction(predictor: DeepCSATPredictor) -> None:
+    render_banner("Batch CSV Prediction - Score multiple support tickets safely without post-survey leakage.")
+
+    st.markdown(
+        "**Required columns:** `" + "`, `".join(REQUIRED_RAW_COLUMNS) + "`\n\n"
+        "**Optional columns:** `" + "`, `".join(OPTIONAL_RAW_COLUMNS) + "`\n\n"
+        "Any prohibited post-survey or identifier columns (such as `Customer Remarks`, "
+        "`Survey_response_Date`, `Unique id`, or `Order_id`) present in an uploaded file are "
+        "**automatically ignored** and excluded from the prediction output."
+    )
+
+    uploaded = st.file_uploader("Upload support tickets CSV", type=["csv"])
+    if uploaded is None:
+        st.info("Upload a CSV file containing new support-interaction records to generate batch predictions.")
+        return
+
+    try:
+        raw_df = pd.read_csv(uploaded)
+    except Exception as exc:
+        st.error(f"Could not read CSV file: {exc}")
+        return
+
+    st.write(f"Loaded **{len(raw_df):,}** rows and **{raw_df.shape[1]}** columns.")
+
+    try:
+        warnings = predictor.validate_raw_dataframe(raw_df)
+    except Exception as exc:
+        st.error(f"Input validation failed: {exc}")
+        return
+
+    for warn in warnings:
+        st.warning(warn)
+
+    if st.button("Run Batch Predictions", type="primary"):
+        try:
+            preds = predictor.predict_batch(raw_df, strict_columns=True)
+        except Exception as exc:
+            st.error(f"Batch prediction failed: {exc}")
+            return
+
+        # Keep only safe raw columns + predictions (never expose prohibited columns in export)
+        safe_raw_cols = [c for c in raw_df.columns if c not in predictor.prohibited_columns]
+        output_df = pd.concat([raw_df[safe_raw_cols].reset_index(drop=True), preds.reset_index(drop=True)], axis=1)
+
+        s1, s2, s3 = st.columns(3)
+        s1.metric("Rows Scored", f"{len(output_df):,}")
+        s2.metric("Mean Predicted CSAT", f"{output_df['predicted_csat'].mean():.2f}")
+        s3.metric("Low-CSAT Flagged (1 or 2)", f"{output_df['predicted_csat'].isin([1, 2]).sum():,}")
+
+        dist_df = (
+            output_df["predicted_csat"]
+            .value_counts()
+            .reindex([1, 2, 3, 4, 5], fill_value=0)
+            .reset_index()
+        )
+        dist_df.columns = ["CSAT Rating", "Count"]
+        dist_df["CSAT Label"] = "Score " + dist_df["CSAT Rating"].astype(str)
+        dist_chart = (
+            alt.Chart(dist_df)
+            .mark_bar(color="#1e3a8a", cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+            .encode(
+                x=alt.X("CSAT Label:N", sort=list(dist_df["CSAT Label"]), title="Predicted CSAT"),
+                y=alt.Y("Count:Q", title="Ticket Count"),
+                tooltip=["CSAT Label", "Count"],
+            )
+            .properties(height=250)
+        )
+        st.altair_chart(dist_chart, use_container_width=True)
+
+        st.subheader("Prediction Preview (First 25 Rows)")
+        st.dataframe(output_df.head(25), use_container_width=True, hide_index=True)
+
+        csv_bytes = output_df.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="Download Predictions CSV",
+            data=csv_bytes,
+            file_name="deepcsat_predictions.csv",
+            mime="text/csv",
+            type="primary",
+        )
+        st.caption(
+            "Disclaimer: Predictions are statistical estimates from pre-survey operational metadata "
+            "and do not include Customer Remarks or survey data."
+        )
+
+
+def render_model_info(predictor: DeepCSATPredictor) -> None:
+    render_banner("Model Architecture, Training Setup, Leakage Prevention, and Known Limitations.")
+    cfg = predictor.config
+    schema = predictor.schema
+    m = cfg["test_metrics"]
+    splits = cfg["split_sizes"]
+    t_cfg = cfg["training_config"]
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("ANN Architecture")
+        st.markdown(
+            f"- **Model class:** `{cfg['architecture']}` (`{cfg['model_name']}`)\n"
+            f"- **Input dimension:** `{cfg['in_dim']}` encoded features\n"
+            f"- **Hidden layers:** `{cfg['hidden_dims'][0]}` -> `{cfg['hidden_dims'][1]}`\n"
+            f"- **Normalization:** `BatchNorm1d` after each hidden linear layer\n"
+            f"- **Activation:** `{cfg['activation']}`\n"
+            f"- **Dropout:** `{cfg['dropout'][0]}` and `{cfg['dropout'][1]}`\n"
+            f"- **Output layer:** `{cfg['num_classes']}` logits mapped `0..4` -> CSAT `1..5`\n"
+        )
+    with c2:
+        st.subheader("Training Approach")
+        st.markdown(
+            f"- **Loss:** `nn.CrossEntropyLoss(weight=class_weights)` (train-only weights)\n"
+            f"- **Optimizer:** `AdamW` (`lr={t_cfg['lr']}`, `weight_decay={t_cfg['weight_decay']}`)\n"
+            f"- **Scheduler:** `ReduceLROnPlateau` on validation Macro F1\n"
+            f"- **Early stopping:** Validation Macro F1 (`patience={t_cfg['patience']}`, `max_epochs={t_cfg['max_epochs']}`)\n"
+            f"- **Batch size:** `{t_cfg['batch_size']}` | **Seed:** `{t_cfg['seed']}`\n"
+            f"- **Inference device:** CPU (default)\n"
+        )
+
+    st.subheader("Stratified Data Split Sizes (85,907 Total Rows)")
+    split_df = pd.DataFrame(
+        [
+            {"Split": "Train", "Rows": splits["train"], "Share": "70.00%", "Role": "Fit preprocessor, class weights, model weights"},
+            {"Split": "Validation", "Rows": splits["val"], "Share": "15.00%", "Role": "Hyperparameter selection, LR scheduling, early stopping"},
+            {"Split": "Test", "Rows": splits["test"], "Share": "15.00%", "Role": "Untouched final evaluation only"},
+        ]
+    )
+    st.dataframe(split_df, use_container_width=True, hide_index=True)
+
+    st.subheader("Held-Out Test Metrics")
+    metrics_df = pd.DataFrame(
+        [
+            {"Metric": "Accuracy", "Value": m["Accuracy"]},
+            {"Metric": "Balanced Accuracy", "Value": m["Balanced_Acc"]},
+            {"Metric": "Macro Precision", "Value": m["Macro_Precision"]},
+            {"Metric": "Macro Recall", "Value": m["Macro_Recall"]},
+            {"Metric": "Macro F1", "Value": m["Macro_F1"]},
+            {"Metric": "Weighted F1", "Value": m["Weighted_F1"]},
+            {"Metric": "Hard-Label Ordinal MAE (1-5)", "Value": m["Ordinal_MAE_Hard_1_5"]},
+            {"Metric": "Expected-Rating Ordinal MAE (1-5)", "Value": m["Ordinal_MAE_Expected_1_5"]},
+        ]
+    )
+    st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+
+    st.subheader("Leakage-Prevention Methodology")
+    st.markdown(
+        "The primary inference pipeline excludes all post-survey fields, identifiers, and near-empty columns:\n\n"
+        "- **Excluded fields:** `" + "`, `".join(schema["prohibited_excluded_fields"]) + "`\n"
+        "- **Timestamp validation:** Negative `response_time_min` (3,128 rows) and negative `order_to_report_hr` (58 rows) "
+        "are treated as invalid (`NaN`) with explicit binary anomaly flags rather than silently clipped.\n"
+        "- **Train-only fitting:** All imputers, `StandardScaler`, `OneHotEncoder`, and class weights were fit "
+        "strictly on the 70% training split.\n"
+        "- **Retrospective EDA separation:** `Customer Remarks` is analyzed only in post-hoc EDA (e.g., Hypothesis 3) "
+        "and never enters training, preprocessing, or inference."
+    )
+
+    st.subheader("Known Limitations")
+    st.markdown(
+        "- **Severe class imbalance:** Score 5 makes up 69.40% of rows; scores 2 (1.49%) and 3 (2.98%) are hard to "
+        "separate using pre-survey operational metadata alone.\n"
+        "- **Modest Macro F1:** Test Macro F1 is 0.236186 (class-weighted ANN). Do not use predictions for automated "
+        "customer-facing or personnel decisions without human review.\n"
+        "- **Order-metadata timing:** The source CSV does not independently prove system write times for "
+        "`Item_price` and `order_date_time`."
+    )
+
+
+def main() -> None:
+    st.sidebar.title("DeepCSAT Navigation")
+    page = st.sidebar.radio(
+        "Select page",
+        options=["Dashboard", "Single Prediction", "Batch Prediction", "Model Information"],
+        index=0,
+    )
+    st.sidebar.divider()
+    st.sidebar.caption("Model: DeepCSATNet (PyTorch ANN, CPU)")
+    st.sidebar.caption("Author: Ujwal Vinod Bamb")
+    st.sidebar.markdown(f"[GitHub Repository]({GITHUB_URL})")
+
+    try:
+        predictor = load_predictor()
+    except Exception as exc:
+        st.error(f"Failed to load DeepCSAT model artifacts: {exc}")
+        st.stop()
+
+    if page == "Dashboard":
+        render_dashboard(predictor)
+    elif page == "Single Prediction":
+        render_single_prediction(predictor)
+    elif page == "Batch Prediction":
+        render_batch_prediction(predictor)
+    elif page == "Model Information":
+        render_model_info(predictor)
+
+
+if __name__ == "__main__":
+    main()
