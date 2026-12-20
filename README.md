@@ -174,8 +174,9 @@ Verified result: **9 passed in 9.20s**.
    - **Repository:** `Ujwal-Bamb/DeepCSAT-E-Commerce-Customer-Satisfaction-Score-Prediction`
    - **Branch:** `main`
    - **Main file path:** `app/main.py`
-4. Streamlit Community Cloud installs dependencies automatically from `requirements.txt` and loads the committed model artifacts under `artifacts/deepcsat_ann/` with no private data or secrets required.
-5. After publishing, verify all four navigation pages (Dashboard, Single Prediction, Batch Prediction, Model Information) on the live URL.
+4. Open **Advanced settings** and set **Python version** to **`3.13`** (required so `scikit-learn==1.7.1` matches the saved `preprocessor.joblib` artifact). Note: Streamlit Community Cloud ignores `runtime.txt` and `.python-version`, so Python 3.13 must be selected in the dashboard UI. If the app is already deployed, open **Settings -> Advanced settings**, switch Python to **3.13**, save, and reboot the app.
+5. Streamlit Community Cloud installs dependencies automatically from `requirements.txt` (including `scikit-learn==1.7.1` and CPU-compatible PyTorch via `--extra-index-url https://download.pytorch.org/whl/cpu`) and loads the committed model artifacts under `artifacts/deepcsat_ann/` with no private data or secrets required.
+6. After publishing, verify all four navigation pages (Dashboard, Single Prediction, Batch Prediction, Model Information) on the live URL.
 
 ---
 

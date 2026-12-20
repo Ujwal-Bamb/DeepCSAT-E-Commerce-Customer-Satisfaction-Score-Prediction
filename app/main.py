@@ -6,9 +6,11 @@ Entry point for both local execution and Streamlit Community Cloud:
 
 from __future__ import annotations
 
+import inspect
 import sys
 from datetime import date, datetime, time
 from pathlib import Path
+from typing import Any, Callable
 
 import altair as alt
 import pandas as pd
@@ -91,6 +93,19 @@ def format_timestamp(d: date, t: time) -> str:
     return datetime.combine(d, t).strftime("%d/%m/%Y %H:%M")
 
 
+def _stretch_kwargs(widget_fn: Callable[..., Any]) -> dict[str, Any]:
+    """Use width='stretch' on newer Streamlit (>=1.48/1.50), fallback cleanly on older versions."""
+    params = inspect.signature(widget_fn).parameters
+    if widget_fn is not st.dataframe and "width" in params:
+        return {"width": "stretch"}
+    if widget_fn is st.dataframe and "width" in params:
+        # In Streamlit >=1.50 dataframe accepts width="stretch"; older 1.46.x only accepts int|None
+        st_ver = tuple(int(p) for p in st.__version__.split(".")[:2] if p.isdigit())
+        if st_ver >= (1, 50):
+            return {"width": "stretch"}
+    return {"use_container_width": True}
+
+
 def render_dashboard(predictor: DeepCSATPredictor) -> None:
     render_banner("Pre-survey Customer Satisfaction (CSAT 1-5) estimation powered by a PyTorch ANN.")
 
@@ -118,7 +133,7 @@ def render_dashboard(predictor: DeepCSATPredictor) -> None:
         rating_df = pd.DataFrame(
             [{"CSAT Score": k, "Meaning & Dataset Share": v} for k, v in RATING_DESCRIPTIONS.items()]
         )
-        st.dataframe(rating_df, use_container_width=True, hide_index=True)
+        st.dataframe(rating_df, hide_index=True, **_stretch_kwargs(st.dataframe))
 
     st.divider()
     st.subheader("Verified Held-Out Test Metrics (DeepCSAT ANN - Weighted)")
@@ -192,7 +207,7 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
             agent_shift = st.selectbox("Agent Shift", options=cat_options["Agent Shift"], index=cat_options["Agent Shift"].index("Morning") if "Morning" in cat_options["Agent Shift"] else 0)
             manager = st.selectbox("Manager", options=cat_options["Manager"], index=0)
 
-        submitted = st.form_submit_button("Predict CSAT Score", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("Predict CSAT Score", type="primary", **_stretch_kwargs(st.form_submit_button))
 
     if submitted:
         rep_dt = datetime.combine(rep_date, rep_time)
@@ -254,14 +269,14 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
             )
             .properties(height=280)
         )
-        st.altair_chart(chart, use_container_width=True)
+        st.altair_chart(chart, **_stretch_kwargs(st.altair_chart))
 
         st.dataframe(
             prob_df[["CSAT Rating", "Probability"]].assign(
                 Percentage=lambda d: (d["Probability"] * 100).round(2).astype(str) + "%"
             ),
-            use_container_width=True,
             hide_index=True,
+            **_stretch_kwargs(st.dataframe),
         )
         st.caption(
             "Disclaimer: Predictions are statistical estimates produced from pre-survey operational "
@@ -336,10 +351,10 @@ def render_batch_prediction(predictor: DeepCSATPredictor) -> None:
             )
             .properties(height=250)
         )
-        st.altair_chart(dist_chart, use_container_width=True)
+        st.altair_chart(dist_chart, **_stretch_kwargs(st.altair_chart))
 
         st.subheader("Prediction Preview (First 25 Rows)")
-        st.dataframe(output_df.head(25), use_container_width=True, hide_index=True)
+        st.dataframe(output_df.head(25), hide_index=True, **_stretch_kwargs(st.dataframe))
 
         csv_bytes = output_df.to_csv(index=False).encode("utf-8")
         st.download_button(
@@ -394,7 +409,7 @@ def render_model_info(predictor: DeepCSATPredictor) -> None:
             {"Split": "Test", "Rows": splits["test"], "Share": "15.00%", "Role": "Untouched final evaluation only"},
         ]
     )
-    st.dataframe(split_df, use_container_width=True, hide_index=True)
+    st.dataframe(split_df, hide_index=True, **_stretch_kwargs(st.dataframe))
 
     st.subheader("Held-Out Test Metrics")
     metrics_df = pd.DataFrame(
@@ -409,7 +424,7 @@ def render_model_info(predictor: DeepCSATPredictor) -> None:
             {"Metric": "Expected-Rating Ordinal MAE (1-5)", "Value": m["Ordinal_MAE_Expected_1_5"]},
         ]
     )
-    st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+    st.dataframe(metrics_df, hide_index=True, **_stretch_kwargs(st.dataframe))
 
     st.subheader("Leakage-Prevention Methodology")
     st.markdown(
