@@ -64,6 +64,17 @@ st.markdown(
     }
     .deepcsat-banner h1 { margin: 0 0 0.25rem 0; font-size: 1.85rem; color: #ffffff; }
     .deepcsat-banner p { margin: 0; color: #dbeafe; font-size: 0.98rem; }
+    .risk-pill {
+        display: inline-block;
+        padding: 0.28rem 0.78rem;
+        border-radius: 999px;
+        font-size: 0.84rem;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+    }
+    .risk-high { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+    .risk-monitor { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+    .risk-low { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -91,6 +102,58 @@ def render_banner(subtitle: str) -> None:
 def format_timestamp(d: date, t: time) -> str:
     """Format date + time into DD/MM/YYYY HH:MM expected by build_features()."""
     return datetime.combine(d, t).strftime("%d/%m/%Y %H:%M")
+
+
+def _safe_index(options: list[str], preferred: str, fallback: int = 0) -> int:
+    """Return the index of preferred in options, falling back safely if missing."""
+    if not options:
+        return 0
+    if preferred in options:
+        return options.index(preferred)
+    return min(max(fallback, 0), len(options) - 1)
+
+
+def _risk_tier(predicted_csat: int) -> tuple[str, str]:
+    """Map predicted CSAT rating (1-5) to a human-readable risk label and CSS class."""
+    if predicted_csat <= 2:
+        return ("High Risk (CSAT 1-2)", "risk-high")
+    if predicted_csat == 3:
+        return ("Monitor (CSAT 3)", "risk-monitor")
+    return ("Low Risk (CSAT 4-5)", "risk-low")
+
+
+def _build_sample_template_csv() -> bytes:
+    """Generate a synthetic, zero-PII sample CSV template matching required + optional columns."""
+    cols = list(REQUIRED_RAW_COLUMNS) + list(OPTIONAL_RAW_COLUMNS)
+    sample_rows = [
+        {
+            "Issue_reported at": "15/08/2023 14:30",
+            "issue_responded": "15/08/2023 14:42",
+            "channel_name": "Inbound",
+            "category": "Returns",
+            "Sub-category": "Reverse Pickup Enquiry",
+            "Tenure Bucket": "0-30",
+            "Agent Shift": "Morning",
+            "Manager": "Emily Chen",
+            "order_date_time": "10/08/2023 09:00",
+            "Item_price": 1299.0,
+            "Product_category": "Electronics",
+        },
+        {
+            "Issue_reported at": "16/08/2023 10:15",
+            "issue_responded": "16/08/2023 11:05",
+            "channel_name": "Email",
+            "category": "Cancellation",
+            "Sub-category": "Order cancel",
+            "Tenure Bucket": "On Job Training",
+            "Agent Shift": "Afternoon",
+            "Manager": "Olivia Tan",
+            "order_date_time": "",
+            "Item_price": "",
+            "Product_category": "",
+        },
+    ]
+    return pd.DataFrame(sample_rows, columns=cols).to_csv(index=False).encode("utf-8")
 
 
 def _stretch_kwargs(widget_fn: Callable[..., Any]) -> dict[str, Any]:
@@ -196,16 +259,44 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
         st.subheader("Operational Routing Metadata")
         r1, r2, r3 = st.columns(3)
         with r1:
-            channel_name = st.selectbox("channel_name", options=cat_options["channel_name"], index=1 if len(cat_options["channel_name"]) > 1 else 0)
-            category = st.selectbox("category", options=cat_options["category"], index=cat_options["category"].index("Returns") if "Returns" in cat_options["category"] else 0)
+            channel_name = st.selectbox(
+                "channel_name",
+                options=cat_options["channel_name"],
+                index=_safe_index(cat_options["channel_name"], "Inbound"),
+            )
+            category = st.selectbox(
+                "category",
+                options=cat_options["category"],
+                index=_safe_index(cat_options["category"], "Returns"),
+            )
             product_opts = ["(Missing / None)"] + cat_options["Product_category"]
-            prod_choice = st.selectbox("Product_category (optional)", options=product_opts, index=product_opts.index("Electronics") if "Electronics" in product_opts else 0)
+            prod_choice = st.selectbox(
+                "Product_category (optional)",
+                options=product_opts,
+                index=_safe_index(product_opts, "Electronics"),
+            )
         with r2:
-            sub_category = st.selectbox("Sub-category", options=cat_options["Sub-category"], index=cat_options["Sub-category"].index("Reverse Pickup Enquiry") if "Reverse Pickup Enquiry" in cat_options["Sub-category"] else 0)
-            tenure_bucket = st.selectbox("Tenure Bucket", options=cat_options["Tenure Bucket"], index=0)
+            sub_category = st.selectbox(
+                "Sub-category",
+                options=cat_options["Sub-category"],
+                index=_safe_index(cat_options["Sub-category"], "Reverse Pickup Enquiry"),
+            )
+            tenure_bucket = st.selectbox(
+                "Tenure Bucket",
+                options=cat_options["Tenure Bucket"],
+                index=_safe_index(cat_options["Tenure Bucket"], "0-30"),
+            )
         with r3:
-            agent_shift = st.selectbox("Agent Shift", options=cat_options["Agent Shift"], index=cat_options["Agent Shift"].index("Morning") if "Morning" in cat_options["Agent Shift"] else 0)
-            manager = st.selectbox("Manager", options=cat_options["Manager"], index=0)
+            agent_shift = st.selectbox(
+                "Agent Shift",
+                options=cat_options["Agent Shift"],
+                index=_safe_index(cat_options["Agent Shift"], "Morning"),
+            )
+            manager = st.selectbox(
+                "Manager",
+                options=cat_options["Manager"],
+                index=_safe_index(cat_options["Manager"], "Emily Chen"),
+            )
 
         submitted = st.form_submit_button("Predict CSAT Score", type="primary", **_stretch_kwargs(st.form_submit_button))
 
@@ -241,10 +332,27 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
 
         st.divider()
         st.subheader("Prediction Result")
+        risk_label, risk_cls = _risk_tier(result["predicted_csat"])
+        st.markdown(
+            f'<span class="risk-pill {risk_cls}">Triage Tier: {risk_label}</span>',
+            unsafe_allow_html=True,
+        )
         m1, m2, m3 = st.columns(3)
         m1.metric("Predicted CSAT Score", f"{result['predicted_csat']} / 5")
         m2.metric("Expected Rating (Weighted Avg)", f"{result['expected_rating']:.2f} / 5")
         m3.metric("Top Class Probability", f"{result['max_confidence'] * 100:.1f}%")
+
+        gap = result["expected_rating"] - float(result["predicted_csat"])
+        st.caption(
+            f"Summary: Top predicted class is **{result['predicted_csat']} / 5** while the probability-weighted "
+            f"expected rating is **{result['expected_rating']:.2f} / 5** (delta: {gap:+.2f})."
+        )
+        if result["max_confidence"] < 0.30:
+            st.info(
+                "**Low-confidence / tight probability spread:** The top class probability is below 30%. "
+                "Pre-survey operational metadata alone does not strongly separate this ticket across the five "
+                "ratings, so inspect all five class probabilities before acting."
+            )
 
         prob_df = pd.DataFrame(
             {
@@ -252,6 +360,7 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
                 "RatingNum": list(range(1, 6)),
                 "Probability": [result["probabilities"][k] for k in range(1, 6)],
                 "Selected": [k == result["predicted_csat"] for k in range(1, 6)],
+                "PercentLabel": [f"{result['probabilities'][k] * 100:.2f}%" for k in range(1, 6)],
             }
         )
         chart = (
@@ -265,7 +374,11 @@ def render_single_prediction(predictor: DeepCSATPredictor) -> None:
                     alt.value("#1e3a8a"),
                     alt.value("#94a3b8"),
                 ),
-                tooltip=["CSAT Rating", alt.Tooltip("Probability:Q", format=".4f")],
+                tooltip=[
+                    alt.Tooltip("CSAT Rating:N", title="Rating"),
+                    alt.Tooltip("PercentLabel:N", title="Share"),
+                    alt.Tooltip("Probability:Q", format=".4f", title="Probability"),
+                ],
             )
             .properties(height=280)
         )
@@ -295,6 +408,13 @@ def render_batch_prediction(predictor: DeepCSATPredictor) -> None:
         "**automatically ignored** and excluded from the prediction output."
     )
 
+    st.download_button(
+        label="Download sample CSV template",
+        data=_build_sample_template_csv(),
+        file_name="deepcsat_sample_template.csv",
+        mime="text/csv",
+    )
+
     uploaded = st.file_uploader("Upload support tickets CSV", type=["csv"])
     if uploaded is None:
         st.info("Upload a CSV file containing new support-interaction records to generate batch predictions.")
@@ -306,18 +426,25 @@ def render_batch_prediction(predictor: DeepCSATPredictor) -> None:
         st.error(f"Could not read CSV file: {exc}")
         return
 
+    if raw_df.empty:
+        st.error("The uploaded CSV contains zero rows. Upload a CSV with at least one support ticket record.")
+        return
+
     st.write(f"Loaded **{len(raw_df):,}** rows and **{raw_df.shape[1]}** columns.")
 
     try:
-        warnings = predictor.validate_raw_dataframe(raw_df)
+        validation_warnings = predictor.validate_raw_dataframe(raw_df)
     except Exception as exc:
         st.error(f"Input validation failed: {exc}")
         return
 
-    for warn in warnings:
+    for warn in validation_warnings:
         st.warning(warn)
 
     if st.button("Run Batch Predictions", type="primary"):
+        if raw_df.empty:
+            st.error("Cannot score an empty DataFrame.")
+            return
         try:
             preds = predictor.predict_batch(raw_df, strict_columns=True)
         except Exception as exc:
@@ -327,6 +454,7 @@ def render_batch_prediction(predictor: DeepCSATPredictor) -> None:
         # Keep only safe raw columns + predictions (never expose prohibited columns in export)
         safe_raw_cols = [c for c in raw_df.columns if c not in predictor.prohibited_columns]
         output_df = pd.concat([raw_df[safe_raw_cols].reset_index(drop=True), preds.reset_index(drop=True)], axis=1)
+        output_df["risk_tier"] = output_df["predicted_csat"].apply(lambda x: _risk_tier(int(x))[0])
 
         s1, s2, s3 = st.columns(3)
         s1.metric("Rows Scored", f"{len(output_df):,}")

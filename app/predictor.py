@@ -139,7 +139,15 @@ class DeepCSATPredictor:
             dropout=dropout,  # type: ignore[arg-type]
         ).to(self.device)
 
-        state_dict = torch.load(self.artifact_dir / "model.pt", map_location=self.device)
+        try:
+            state_dict = torch.load(
+                self.artifact_dir / "model.pt",
+                map_location=self.device,
+                weights_only=True,
+            )
+        except TypeError:
+            print("Note: installed PyTorch version does not support weights_only=True; falling back to default torch.load().")
+            state_dict = torch.load(self.artifact_dir / "model.pt", map_location=self.device)
         self.model.load_state_dict(state_dict)
         self.model.eval()
 
